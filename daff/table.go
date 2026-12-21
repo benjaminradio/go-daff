@@ -40,6 +40,12 @@ func ReadTable(r io.Reader, delim rune, hasHeader bool) (*Table, error) {
 	if err != nil {
 		return nil, err
 	}
+	return buildTable(recs, hasHeader), nil
+}
+
+// buildTable turns raw records into a Table: it splits off the header (or
+// generates column names) and pads ragged rows to a common width.
+func buildTable(recs [][]string, hasHeader bool) *Table {
 	t := &Table{HasHeader: hasHeader && len(recs) > 0}
 	width := 0
 	for _, rec := range recs {
@@ -55,9 +61,9 @@ func ReadTable(r io.Reader, delim rune, hasHeader bool) (*Table, error) {
 		t.Header = append(t.Header, ColName(len(t.Header)))
 	}
 	for _, rec := range recs {
-		row := make([]string, width)
+		row := make([]string, len(t.Header))
 		copy(row, rec)
 		t.Rows = append(t.Rows, row)
 	}
-	return t, nil
+	return t
 }

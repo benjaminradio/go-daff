@@ -3,6 +3,7 @@ package daff
 import (
 	"bytes"
 	"encoding/csv"
+	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
@@ -35,30 +36,90 @@ func encodeRow(cells []string, delim rune) string {
 	return strings.TrimSuffix(buf.String(), "\n")
 }
 
-// WriteTable writes the diff as delimited text (CSV by default). With color
-// enabled each row is tinted by its action.
-func (d *Diff) WriteTable(w io.Writer, delim rune, color bool) error {
-	for _, row := range d.Rows {
-		line := encodeRow(row, delim)
-		switch act := row[0]; {
-		case act == "+++":
-			line = paint(color, ansiGreen, line)
-		case act == "---":
-			line = paint(color, ansiRed, line)
-		case strings.HasSuffix(act, ">") && strings.HasPrefix(act, "-"):
-			line = paint(color, ansiYellow, line)
-		case act == ":" || act == "+":
-			line = paint(color, ansiMagenta, line)
-		case act == "@@" || act == "!":
-			line = paint(color, ansiBold, line)
-		case act == "...":
-			line = paint(color, ansiFaint, line)
+func actionColor(act string) string {
+	switch {
+	case act == "+++":
+		return ansiGreen
+	case act == "---":
+		return ansiRed
+	case strings.HasSuffix(act, ">") && strings.HasPrefix(act, "-"):
+		return ansiYellow
+	case act == ":" || act == "+":
+		return ansiMagenta
+	case act == "@@" || act == "!":
+		return ansiBold
+	case act == "...":
+		return ansiFaint
+	}
+	return ""
+}
+
+func (d *Diff) writeLines(w io.Writer, color bool, render func(i int, row []string) string) error {
+	for i, row := range d.Rows {
+		line := render(i, row)
+		if c := actionColor(row[0]); c != "" {
+			line = paint(color, c, line)
 		}
 		if _, err := fmt.Fprintln(w, line); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// WriteTable writes the diff as delimited text (CSV by default). With color
+// enabled each row is tinted by its action.
+func (d *Diff) WriteTable(w io.Writer, delim rune, color bool) error {
+	return d.writeLines(w, color, func(_ int, row []string) string { return encodeRow(row, delim) })
+}
+
+// WriteJSON writes the diff as a JSON array of arrays of strings, one row per
+// line.
+func (d *Diff) WriteJSON(w io.Writer, color bool) error {
+	if _, err := fmt.Fprintln(w, "["); err != nil {
+		return err
+	}
+	err := d.writeLines(w, color, func(i int, row []string) string {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false) // keep "->" readable
+		enc.Encode(row)
+		line := "  " + strings.TrimSuffix(buf.String(), "\n")
+		if i < len(d.Rows)-1 {
+			line += ","
+		}
+		return line
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, "]")
+	return err
+}
+
+// WriteMarkdown writes the diff as a Markdown pipe table. The first diff row
+// (the schema row if there is one, else the header row) becomes the table
+// header.
+func (d *Diff) WriteMarkdown(w io.Writer, color bool) error {
+	esc := strings.NewReplacer("|", `\|`, "\r\n", "<br>", "\n", "<br>")
+	mdRow := func(row []string) string {
+		cells := make([]string, len(row))
+		for i, c := range row {
+			cells[i] = esc.Replace(c)
+		}
+		return "| " + strings.Join(cells, " | ") + " |"
+	}
+	return d.writeLines(w, color, func(i int, row []string) string {
+		line := mdRow(row)
+		if i == 0 {
+			sep := make([]string, len(row))
+			for k := range sep {
+				sep[k] = "---"
+			}
+			line += "\n" + mdRow(sep)
+		}
+		return line
+	})
 }
 
 type uline struct {

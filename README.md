@@ -1,6 +1,7 @@
 # go-daff
 
-A `diff`-style command line tool that aligns and compares tables (CSV/TSV).
+A `diff`-style command line tool that aligns and compares tables (CSV, TSV,
+JSON, JSON Lines, Markdown).
 Pure Go, standard library only. Output follows the
 [Tabular Diff Format](https://specs.frictionlessdata.io/tabular-diff/)
 ([daff spec](https://paulfitz.github.io/daff-doc/spec.html)).
@@ -22,6 +23,27 @@ $ daff -C1 old.csv new.csv
 ---,Spamspan,S. Spamington,10000
 ```
 
+## Formats
+
+Input is detected from the file extension, or from the content when reading
+standard input or an unknown extension; override with `--input-format`. The two
+files may be in different formats, so `daff old.csv new.json` works.
+
+| Format | Extensions | Notes |
+|---|---|---|
+| CSV / TSV | `.csv`, `.tsv`, `.tab` | any delimiter with `-d` (`;`, `\|`, `tab`, ...) |
+| JSON | `.json` | array of objects (columns = union of keys, in first-seen order) or array of arrays (first array is the header unless `--no-header`) |
+| JSON Lines | `.jsonl`, `.ndjson` | one object or one array per line; same rules as JSON |
+| Markdown | `.md`, `.markdown` | the first pipe table; `\|` and `<br>` in cells are unescaped |
+
+JSON details: `null` and missing keys are empty cells, numbers keep their
+original text (`1.50` stays `1.50`), nested arrays/objects become compact JSON
+text in a single cell, and objects and arrays can't be mixed as rows.
+
+Output (`-f`) can be `csv` (default), `tsv`, `json` (the diff table as an array
+of string arrays), `markdown`, or `unified`. With no `-f`, output is TSV if the
+first input is TSV, else CSV. `unified` prints rows as CSV/TSV lines.
+
 ## Reading the output
 
 The first column is the row action: `@@` header, `!` schema, `+++` inserted row,
@@ -40,13 +62,14 @@ options can be abbreviated (`--brief` → `--bri`).
 | Option | Meaning |
 |---|---|
 | `-u`, `-U NUM`, `--unified[=NUM]` | line-oriented `diff -u` style output (`-`/`+` rows, `@@` hunks) |
-| `-f`, `--format=csv\|unified` | output format (default `csv`, the tabular diff) |
+| `-f`, `--format=FMT` | output: `csv` (default, the tabular diff), `tsv`, `json`, `markdown`, `unified` |
+| `--input-format=FMT` | `csv`, `tsv`, `json`, `jsonl`, `markdown` (default: detect) |
 | `-C NUM`, `--context=NUM` | unchanged rows of context (default 3) |
 | `--full` | show every row, no `...` |
 | `-k`, `--key=COLS` | align rows by key column(s) instead of by content; also detects moved rows |
 | `-i`, `-b`, `-w` | ignore case / change in whitespace / all whitespace |
-| `-d`, `--delimiter=C`, `--tsv` | delimiter (`.tsv` files are detected automatically) |
-| `--no-header` | first row is data; columns are named A, B, C… |
+| `-d`, `--delimiter=C`, `--tsv` | delimiter for delimited text; implies `--input-format=csv` |
+| `--no-header` | first row/array is data; columns are named A, B, C… (not for JSON objects) |
 | `-q`, `-s` | brief report / report identical |
 | `-L`, `--label` | labels for unified output |
 | `-o`, `--output=FILE` | write to a file |

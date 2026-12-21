@@ -61,6 +61,17 @@ func TestCLI(t *testing.T) {
 		{"version", "", []string{"-v"}, 0, "go-daff", ""},
 		{"no-header", "", []string{"--no-header", a, b}, 1, "@@,A,B", ""},
 		{"color always", "", []string{"--color", a, b}, 1, "\x1b[33m", ""},
+		{"json vs csv", "", []string{write(t, d, "a.json", `[{"id":1,"v":"a"},{"id":2,"v":"b"}]`), a}, 0, "", ""},
+		{"jsonl vs csv", "", []string{write(t, d, "a.jsonl", "{\"id\":1,\"v\":\"a\"}\n{\"id\":2,\"v\":\"x\"}\n"), a}, 1, "x->b", ""},
+		{"markdown vs csv", "", []string{write(t, d, "a.md", "| id | v |\n|---|---|\n| 1 | a |\n| 2 | b |\n"), a}, 0, "", ""},
+		{"stdin sniffed as json", `[["id","v"],[1,"a"],[2,"b"]]`, []string{"-", a}, 0, "", ""},
+		{"input-format override", "id;v\n1;a\n2;b\n", []string{"--input-format=csv", "-d", ";", "-", a}, 1, "", ""},
+		{"json output", "", []string{"-f", "json", a, b}, 1, "[\"->\",\"2\",\"b->c\"]", ""},
+		{"markdown output", "", []string{"--format=markdown", a, b}, 1, "| -> | 2 | b->c |", ""},
+		{"tsv output", "", []string{"-f", "tsv", a, b}, 1, "->\t2\tb->c", ""},
+		{"bad format", "", []string{"-f", "xml", a, b}, 2, "", "invalid format"},
+		{"bad input format", "", []string{"--input-format=xml", a, b}, 2, "", "unknown format"},
+		{"bad json hint", "", []string{write(t, d, "bad.json", "[{"), a}, 2, "", "invalid JSON"},
 		{"two stdin", "", []string{"-", "-"}, 2, "", "only one input"},
 	}
 	for _, c := range cases {

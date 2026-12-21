@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -18,12 +17,15 @@ import (
 const version = "0.1.0"
 
 const usage = `Usage: daff [OPTION]... FILE1 FILE2
-Compare two tables (CSV/TSV) by rows and columns and print the differences in
-the Tabular Diff Format (https://specs.frictionlessdata.io/tabular-diff/).
-Use '-' for standard input.
+Compare two tables by rows and columns and print the differences in the
+Tabular Diff Format (https://specs.frictionlessdata.io/tabular-diff/).
+Reads CSV, TSV, JSON (array of objects or of arrays), JSON Lines (objects or
+arrays) and Markdown tables; the format is detected from the file extension or
+content, and the two files may use different formats. Use '-' for standard
+input.
 
 Output format
-  -f, --format=FMT           csv (default; tabular diff) or unified
+  -f, --format=FMT           csv (default), tsv, json, markdown or unified
   -u                         same as --format=unified
   -U, --unified[=NUM]        --format=unified, with NUM rows of context
   -C, --context=NUM          rows of unchanged context to show (default 3)
@@ -40,9 +42,12 @@ Comparison
   -w, --ignore-all-space     ignore all white space
 
 Input
-  -d, --delimiter=CHAR       field delimiter (default ',', or tab for .tsv files)
+      --input-format=FMT     csv, tsv, json, jsonl or markdown (default: detect)
+  -d, --delimiter=CHAR       field delimiter for delimited text (also used for
+                             csv/unified output); implies --input-format=csv
       --tsv                  tab-separated input and output
-      --no-header            the first row is data, not column names
+      --no-header            the first row/array is data, not column names
+                             (JSON objects always use their keys as columns)
 
 Reporting
   -q, --brief                report only whether the tables differ
@@ -79,6 +84,7 @@ var optSpecs = []optSpec{
 	{'U', "", argRequired, "unified"},
 	{0, "unified", argOptional, "unified"},
 	{'f', "format", argRequired, "format"},
+	{0, "input-format", argRequired, "input-format"},
 	{'C', "context", argRequired, "context"},
 	{0, "full", argNone, "full"},
 	{0, "color", argOptional, "color"},
@@ -98,7 +104,8 @@ var optSpecs = []optSpec{
 }
 
 type config struct {
-	format      string
+	format      string // output: "" (csv, or tsv if the first input is), csv, tsv, json, markdown, unified
+	inFormat    daff.Format
 	context     int // -1: everything
 	color       string
 	labels      []string
@@ -152,7 +159,7 @@ func findShort(c byte) (optSpec, error) {
 }
 
 func parseArgs(args []string) (*config, error) {
-	cfg := &config{context: 3, color: "auto", format: "csv"}
+	cfg := &config{context: 3, color: "auto"}
 	apply := func(o optSpec, val string, hasVal bool) error {
 		switch o.name {
 		case "unified":
@@ -165,10 +172,20 @@ func parseArgs(args []string) (*config, error) {
 				cfg.context = n
 			}
 		case "format":
-			if val != "csv" && val != "unified" {
-				return usageError(fmt.Sprintf("invalid format '%s' (expected csv or unified)", val))
+			switch v := strings.ToLower(val); v {
+			case "csv", "tsv", "json", "markdown", "unified":
+				cfg.format = v
+			case "md":
+				cfg.format = "markdown"
+			default:
+				return usageError(fmt.Sprintf("invalid format '%s' (expected csv, tsv, json, markdown or unified)", val))
 			}
-			cfg.format = val
+		case "input-format":
+			f, err := daff.ParseFormat(val)
+			if err != nil {
+				return usageError(err.Error())
+			}
+			cfg.inFormat = f
 		case "context":
 			n, err := strconv.Atoi(val)
 			if err != nil || n < 0 {
@@ -343,7 +360,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return report(stderr, "daff: only one input can be standard input")
 	}
 
-	// Delimiters: explicit flag > --tsv > file extension.
+	// Delimiter: explicit flag > --tsv > the format's default.
 	var explicit rune
 	switch {
 	case cfg.delim != "":
@@ -353,45 +370,65 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case cfg.tsv:
 		explicit = '\t'
 	}
-	delimFor := func(path string) rune {
-		if explicit != 0 {
-			return explicit
-		}
-		if strings.EqualFold(filepath.Ext(path), ".tsv") {
-			return '\t'
-		}
-		return ','
-	}
-	load := func(path string) (*daff.Table, error) {
-		var r io.Reader = stdin
-		if path != "-" {
-			f, err := os.Open(path)
-			if err != nil {
-				var pe *os.PathError
-				if errors.As(err, &pe) {
-					err = pe.Err
-				}
-				return nil, fmt.Errorf("%s: %v", path, err)
-			}
-			defer f.Close()
-			if st, err := f.Stat(); err == nil && st.IsDir() {
+	var leftFormat daff.Format
+	load := func(path string, first bool) (*daff.Table, error) {
+		var data []byte
+		if path == "-" {
+			data, err = io.ReadAll(stdin)
+		} else {
+			var st os.FileInfo
+			if st, err = os.Stat(path); err == nil && st.IsDir() {
 				return nil, fmt.Errorf("%s: Is a directory", path)
 			}
-			r = f
+			if err == nil {
+				data, err = os.ReadFile(path)
+			}
 		}
-		t, err := daff.ReadTable(r, delimFor(path), !cfg.noHeader)
 		if err != nil {
+			var pe *os.PathError
+			if errors.As(err, &pe) {
+				err = pe.Err
+			}
 			return nil, fmt.Errorf("%s: %v", path, err)
+		}
+		format, detected := cfg.inFormat, false
+		switch {
+		case format != "":
+		case explicit != 0:
+			format = daff.CSV // -d / --tsv: delimited text
+		default:
+			format, detected = daff.DetectFormat(path, data), true
+		}
+		if first {
+			leftFormat = format
+		}
+		t, err := daff.Read(data, format, explicit, !cfg.noHeader)
+		if err != nil {
+			hint := ""
+			if detected {
+				hint = fmt.Sprintf(" (read as %s; use --input-format to override)", format)
+			}
+			return nil, fmt.Errorf("%s: %v%s", path, err, hint)
 		}
 		return t, nil
 	}
-	local, err := load(cfg.files[0])
+	local, err := load(cfg.files[0], true)
 	if err != nil {
 		return report(stderr, "daff: %v", err)
 	}
-	remote, err := load(cfg.files[1])
+	remote, err := load(cfg.files[1], false)
 	if err != nil {
 		return report(stderr, "daff: %v", err)
+	}
+	// Output delimiter for csv/tsv/unified output.
+	outFormat, outDelim := cfg.format, ','
+	switch {
+	case outFormat == "tsv":
+		outFormat, outDelim = "csv", '\t'
+	case explicit != 0:
+		outDelim = explicit
+	case leftFormat == daff.TSV:
+		outDelim = '\t'
 	}
 	cfg.opts.Keys = cfg.keys
 	al, err := daff.Align(local, remote, cfg.opts)
@@ -421,16 +458,23 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	case cfg.brief:
 		d := al.Diff(0)
 		differs = !d.Identical
-	case cfg.format == "unified":
+	case outFormat == "unified":
 		labels := append([]string(nil), cfg.labels...)
 		for len(labels) < 2 {
 			labels = append(labels, cfg.files[len(labels)])
 		}
-		differs, err = al.WriteUnified(bw, labels[0], labels[1], cfg.context, delimFor(cfg.files[0]), color)
+		differs, err = al.WriteUnified(bw, labels[0], labels[1], cfg.context, outDelim, color)
 	default:
 		d := al.Diff(cfg.context)
 		differs = !d.Identical
-		err = d.WriteTable(bw, delimFor(cfg.files[0]), color)
+		switch outFormat {
+		case "json":
+			err = d.WriteJSON(bw, color)
+		case "markdown":
+			err = d.WriteMarkdown(bw, color)
+		default:
+			err = d.WriteTable(bw, outDelim, color)
+		}
 	}
 	if err == nil {
 		err = bw.Flush()
